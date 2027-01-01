@@ -1,27 +1,23 @@
--- 拾頁作品集：Supabase 資料庫設定
--- 用法：Supabase → SQL Editor → New query，整份貼上按 Run。重複執行不會刪除資料。
--- 所有名稱都以 folio_ 開頭，可以和你其他網站共用同一個 Supabase 專案。
+-- 拾頁作品集：Supabase 資料庫設定（可重複執行）
 begin;
 
 -- ───────── 資料表 ─────────
-create table if not exists public.folio_profiles (                       -- 使用者與角色
+create table if not exists public.folio_profiles (
   id         uuid primary key references auth.users on delete cascade,
   username   text not null default '',
   name       text not null check (char_length(name) between 1 and 30),
   role       text not null default 'student' check (role in ('student','teacher')),
-  created_by uuid references auth.users on delete set null      -- 由哪位老師建立（只有他能重設密碼）
+  created_by uuid references auth.users on delete set null
 );
 
-create table if not exists public.folio_classes (                        -- 班級
+create table if not exists public.folio_classes (
   id         uuid primary key default gen_random_uuid(),
   teacher_id uuid not null default auth.uid() references public.folio_profiles on delete cascade,
   name       text not null check (char_length(name) between 1 and 20),
-  code       text not null unique,                  -- 6 碼加入代碼，由觸發器產生
-  join_open  boolean not null default true,         -- 全班到齊後可關閉加入
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.folio_class_members (                  -- 班級 × 學生
+create table if not exists public.folio_class_members (
   class_id   uuid references public.folio_classes on delete cascade,
   student_id uuid references public.folio_profiles on delete cascade,
   joined_at  timestamptz not null default now(),
@@ -29,16 +25,16 @@ create table if not exists public.folio_class_members (                  -- 班�
 );
 create index if not exists folio_ix1 on public.folio_class_members (student_id);
 
-create table if not exists public.folio_templates (                      -- 老師的模板
+create table if not exists public.folio_templates (
   id         uuid primary key default gen_random_uuid(),
   teacher_id uuid not null default auth.uid() references public.folio_profiles on delete cascade,
   title      text not null,
   look       jsonb not null default '{"theme":"cream","font":"round","frame":"none","acc":null}',
-  pages      jsonb not null default '[]',           -- [{title, blocks[], stickers[]}]，只有老師自己編輯
+  pages      jsonb not null default '[]',
   updated_at timestamptz not null default now()
 );
 
-create table if not exists public.folio_assignments (                    -- 一次派發（保存當下的模板快照）
+create table if not exists public.folio_assignments (
   id         uuid primary key default gen_random_uuid(),
   class_id   uuid not null references public.folio_classes on delete cascade,
   title      text not null,
@@ -49,41 +45,48 @@ create table if not exists public.folio_assignments (                    -- 一�
 );
 create index if not exists folio_ix2 on public.folio_assignments (class_id);
 
-create table if not exists public.folio_works (                          -- 學生作品；自己做的作品 assignment_id 為 null
+create table if not exists public.folio_works (
   id            uuid primary key default gen_random_uuid(),
   student_id    uuid not null default auth.uid() references public.folio_profiles on delete cascade,
   assignment_id uuid references public.folio_assignments on delete cascade,
-  title         text not null default '我的新作品',
+  title         text not null default '我的作品',
   look          jsonb not null default '{"theme":"cream","font":"round","frame":"none","acc":null}',
   status        text not null default 'doing' check (status in ('todo','doing','submitted','returned','done')),
   feedback      text not null default '',
   submitted_at  timestamptz,
+  trashed_at    timestamptz,                         -- 學生丟進垃圾桶的時間；null 代表不在垃圾桶
   updated_at    timestamptz not null default now(),
-  unique (assignment_id, student_id)                -- 同一份作業每人只有一份，重複派發不會覆蓋
+  unique (assignment_id, student_id)
 );
+alter table public.folio_works add column if not exists trashed_at timestamptz;
 create index if not exists folio_ix3 on public.folio_works (student_id);
 
-create table if not exists public.folio_pages (                          -- 作品的頁面；區塊存在 blocks
+create table if not exists public.folio_pages (
   id       uuid primary key default gen_random_uuid(),
   work_id  uuid not null references public.folio_works on delete cascade,
   sort     int  not null default 0,
   title    text not null default '',
-  -- 區塊：{id, type: head|text|image, w: full|half, box, size, align, text, hint, src, cap}
   blocks   jsonb not null default '[]' check (jsonb_typeof(blocks) = 'array' and pg_column_size(blocks) < 200000),
-  -- 貼紙：{id, k, on: 附著的區塊 id 或 "head", x, y, s, r}
   stickers jsonb not null default '[]' check (jsonb_typeof(stickers) = 'array'),
-  version  int  not null default 1                  -- 平板和電腦同時開時，避免舊畫面蓋掉新內容
+  version  int  not null default 1
 );
 create index if not exists folio_ix4 on public.folio_pages (work_id, sort);
 
-create table if not exists public.folio_assets (                         -- 圖片紀錄；檔案在 storage 的 folio-photos
+create table if not exists public.folio_assets (
   id         uuid primary key default gen_random_uuid(),
   owner_id   uuid not null default auth.uid() references public.folio_profiles on delete cascade,
-  path       text not null unique,                  -- {owner_id}/{asset_id}.jpg，縮圖為 {asset_id}_s.jpg
+  path       text not null unique,
   bytes      int  not null default 0,
   created_at timestamptz not null default now()
 );
 create index if not exists folio_ix5 on public.folio_assets (owner_id);
+
+-- ───────── 移除舊的班級代碼（已經建好的班級會保留）─────────
+drop trigger if exists folio_set_code on public.folio_classes;
+drop function if exists public.folio_set_code();
+drop function if exists public.folio_join_class(text);
+alter table public.folio_classes drop column if exists code;
+alter table public.folio_classes drop column if exists join_open;
 
 -- ───────── 權限判斷（security definer，避免 RLS 互相遞迴）─────────
 create or replace function public.folio_is_teacher() returns boolean language sql stable security definer set search_path = '' as
@@ -102,7 +105,7 @@ create or replace function public.folio_taught_by(t uuid) returns boolean langua
 $$ select exists (select 1 from public.folio_class_members m join public.folio_classes c on c.id = m.class_id where m.student_id = auth.uid() and c.teacher_id = t) $$;
 
 create or replace function public.folio_can_edit_work(w uuid) returns boolean language sql stable security definer set search_path = '' as
-$$ select exists (select 1 from public.folio_works where id = w and student_id = auth.uid() and status in ('todo','doing','returned')) $$;
+$$ select exists (select 1 from public.folio_works where id = w and student_id = auth.uid() and status in ('todo','doing','returned') and trashed_at is null) $$;
 
 create or replace function public.folio_can_review_work(w uuid) returns boolean language sql stable security definer set search_path = '' as
 $$ select exists (select 1 from public.folio_works k join public.folio_assignments a on a.id = k.assignment_id join public.folio_classes c on c.id = a.class_id where k.id = w and c.teacher_id = auth.uid()) $$;
@@ -112,14 +115,14 @@ $$ select exists (select 1 from public.folio_works where id = w and student_id =
 
 create or replace function public.folio_can_see_photo(p text) returns boolean language plpgsql stable security definer set search_path = '' as $$
 declare o uuid;
-begin                                               -- 路徑第一層是擁有者 id
+begin
   if p !~ '^[0-9a-f-]{36}/' then return false; end if;
   o := split_part(p, '/', 1)::uuid;
-  return o = auth.uid() or public.folio_teaches(o) or public.folio_taught_by(o);   -- 本人／任課老師／學生看老師放在模板的圖
+  return o = auth.uid() or public.folio_teaches(o) or public.folio_taught_by(o);
 end $$;
 
 -- ───────── 列級權限 RLS ─────────
-do $$ declare r record; begin                       -- 重跑這份 SQL 時，先清掉舊的權限規則再建立
+do $$ declare r record; begin
   for r in select policyname, tablename from pg_policies where schemaname = 'public' and tablename like 'folio\_%' loop
     execute format('drop policy %I on public.%I', r.policyname, r.tablename);
   end loop;
@@ -143,10 +146,9 @@ create policy m2 on public.folio_class_members for delete to authenticated using
 create policy t1 on public.folio_templates for all to authenticated using (teacher_id = auth.uid()) with check (teacher_id = auth.uid() and public.folio_is_teacher());
 create policy a1 on public.folio_assignments for select to authenticated using (public.folio_owns_class(class_id) or public.folio_in_class(class_id));
 create policy a2 on public.folio_assignments for delete to authenticated using (public.folio_owns_class(class_id));
+-- 作品只能由派發函式建立，不開放 insert；學生不能刪除作品，只能丟垃圾桶
 create policy w1 on public.folio_works for select to authenticated using (student_id = auth.uid() or public.folio_can_review_work(id));
-create policy w2 on public.folio_works for insert to authenticated with check (student_id = auth.uid() and assignment_id is null);
 create policy w3 on public.folio_works for update to authenticated using (student_id = auth.uid() and status in ('todo','doing','returned')) with check (student_id = auth.uid());
-create policy w4 on public.folio_works for delete to authenticated using (student_id = auth.uid() and assignment_id is null);
 create policy g1 on public.folio_pages for select to authenticated using (public.folio_can_view_work(work_id));
 create policy g2 on public.folio_pages for insert to authenticated with check (public.folio_can_edit_work(work_id));
 create policy g3 on public.folio_pages for update to authenticated using (public.folio_can_edit_work(work_id)) with check (public.folio_can_edit_work(work_id));
@@ -154,31 +156,19 @@ create policy g4 on public.folio_pages for delete to authenticated using (public
 create policy s1 on public.folio_assets for all to authenticated using (owner_id = auth.uid()) with check (owner_id = auth.uid());
 create policy s2 on public.folio_assets for select to authenticated using (public.folio_teaches(owner_id));
 
--- 欄位級權限：學生改不到自己的狀態、評語、角色
-do $$ declare t text; begin                         -- 先收回 Supabase 的預設權限，再逐項開放
+-- ───────── 欄位級權限 ─────────
+do $$ declare t text; begin
   for t in select tablename from pg_tables where schemaname = 'public' and tablename like 'folio\_%' loop
     execute format('revoke all on public.%I from anon, authenticated', t);
     execute format('grant select on public.%I to authenticated', t);
   end loop;
 end $$;
-grant insert (name, join_open), update (name, join_open), delete on public.folio_classes to authenticated;
-grant delete on public.folio_class_members, public.folio_assignments, public.folio_works, public.folio_pages, public.folio_assets, public.folio_templates to authenticated;
+grant insert (name), update (name), delete on public.folio_classes to authenticated;
+grant delete on public.folio_class_members, public.folio_assignments, public.folio_pages, public.folio_assets, public.folio_templates to authenticated;
 grant insert (title, look, pages), update (title, look, pages, updated_at) on public.folio_templates to authenticated;
-grant insert (title, look), update (title, look) on public.folio_works to authenticated;
-grant insert (id, work_id, sort, title, blocks, stickers), update (sort) on public.folio_pages to authenticated;  -- 內容一律走 save_page
+grant update (title, look) on public.folio_works to authenticated;
+grant insert (id, work_id, sort, title, blocks, stickers), update (sort) on public.folio_pages to authenticated;
 grant insert (path, bytes) on public.folio_assets to authenticated;
-
--- ───────── 觸發器：產生不易看錯的班級代碼（沒有 0 O 1 I L）─────────
-create or replace function public.folio_set_code() returns trigger language plpgsql security definer set search_path = '' as $$
-declare s constant text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; k text;
-begin
-  loop
-    select string_agg(substr(s, 1 + floor(random() * length(s))::int, 1), '') into k from generate_series(1, 6);
-    exit when not exists (select 1 from public.folio_classes where code = k);
-  end loop;
-  new.code := k; return new;
-end $$;
-create or replace trigger folio_set_code before insert on public.folio_classes for each row execute function public.folio_set_code();
 
 -- ───────── 內部函式：發一份獨立副本 ─────────
 create or replace function public.folio__issue(aid uuid, sid uuid) returns void language plpgsql security definer set search_path = '' as $$
@@ -187,7 +177,7 @@ begin
   select * into a from public.folio_assignments where id = aid;
   insert into public.folio_works (student_id, assignment_id, title, look, status) values (sid, aid, a.title, a.look, 'todo')
     on conflict (assignment_id, student_id) do nothing returning id into w;
-  if w is null then return; end if;                 -- 已經有了就不動它
+  if w is null then return; end if;
   insert into public.folio_pages (work_id, sort, title, blocks, stickers)
     select w, p.i, coalesce(p.v->>'title', ''), coalesce(p.v->'blocks', '[]'), coalesce(p.v->'stickers', '[]')
     from jsonb_array_elements(a.pages) with ordinality p(v, i);
@@ -196,11 +186,11 @@ end $$;
 -- ───────── 前端呼叫的 RPC ─────────
 create or replace function public.folio_ensure_profile() returns public.folio_profiles language plpgsql security definer set search_path = '' as $$
 declare r public.folio_profiles; j jsonb; u text;
-begin                                               -- 每次登入呼叫；第一次會建立個人資料
+begin
   if auth.uid() is null then raise exception '請先登入'; end if;
   select * into r from public.folio_profiles where id = auth.uid();
   if found then return r; end if;
-  if to_regclass('public.profiles') is not null then     -- 和你其他網站共用專案時，沿用那邊的姓名與身分
+  if to_regclass('public.profiles') is not null then
     execute 'select to_jsonb(p) from public.profiles p where p.id = $1' into j using auth.uid();
   end if;
   select split_part(email, '@', 1) into u from auth.users where id = auth.uid();
@@ -210,7 +200,6 @@ begin                                               -- 每次登入呼叫；第�
   return r;
 end $$;
 
--- 建立一個登入帳號（內部使用）
 create or replace function public.folio__new_user(p_username text, p_password text, p_name text, p_domain text, p_by uuid) returns uuid
 language plpgsql security definer set search_path = '' as $$
 declare v uuid := gen_random_uuid(); u text := lower(trim(p_username)); e text;
@@ -231,7 +220,6 @@ begin
   return v;
 end $$;
 
--- 老師一次建立多位學生並加入班級：帳號為 開頭＋流水號（c503 → c50301、c50302…）
 create or replace function public.folio_create_students(p_class uuid, p_prefix text, p_names text[], p_password text, p_domain text)
 returns table (username text, name text) language plpgsql security definer set search_path = '' as $$
 declare n text; k int := 0; u text; v uuid;
@@ -269,17 +257,6 @@ begin
   return '完成：' || split_part(e, '@', 1) || ' 已是老師';
 end $$;
 
-create or replace function public.folio_join_class(p_code text) returns uuid language plpgsql security definer set search_path = '' as $$
-declare c uuid;
-begin
-  if not exists (select 1 from public.folio_profiles where id = auth.uid() and role = 'student') then raise exception '只有學生可以加入班級'; end if;
-  select id into c from public.folio_classes where code = upper(trim(p_code)) and join_open;
-  if c is null then raise exception '找不到這個代碼'; end if;
-  insert into public.folio_class_members values (c, auth.uid()) on conflict do nothing;
-  perform public.folio__issue(id, auth.uid()) from public.folio_assignments where class_id = c;     -- 晚加入也補發
-  return c;
-end $$;
-
 create or replace function public.folio_dispatch_template(p_template uuid, p_class uuid, p_title text, p_due date default null) returns uuid
 language plpgsql security definer set search_path = '' as $$
 declare a uuid;
@@ -289,7 +266,7 @@ begin
     select p_class, p_title, p_due, look, pages from public.folio_templates where id = p_template and teacher_id = auth.uid() returning id into a;
   if a is null then raise exception '找不到模板'; end if;
   perform public.folio__issue(a, student_id) from public.folio_class_members where class_id = p_class;
-  return a;                                         -- 整個函式是一筆交易：不會只發到一半
+  return a;
 end $$;
 
 create or replace function public.folio_save_page(p_id uuid, p_version int, p_title text, p_blocks jsonb, p_stickers jsonb) returns int
@@ -300,15 +277,15 @@ begin
   if w is null or not public.folio_can_edit_work(w) then raise exception '現在不能編輯這份作品'; end if;
   update public.folio_pages set title = p_title, blocks = p_blocks, stickers = p_stickers, version = version + 1
     where id = p_id and version = p_version returning version into v;
-  if v is null then raise exception 'version_conflict'; end if;                       -- 前端收到後重新載入
+  if v is null then raise exception 'version_conflict'; end if;
   update public.folio_works set updated_at = now(), status = case status when 'todo' then 'doing' else status end where id = w;
   return v;
 end $$;
 
 create or replace function public.folio_submit_work(p_work uuid, p_undo boolean default false) returns void language plpgsql security definer set search_path = '' as $$
 begin
-  if p_undo then update public.folio_works set status = 'doing', submitted_at = null where id = p_work and student_id = auth.uid() and status = 'submitted';
-  else update public.folio_works set status = 'submitted', submitted_at = now() where id = p_work and student_id = auth.uid() and assignment_id is not null and status in ('todo','doing','returned'); end if;
+  if p_undo then update public.folio_works set status = 'doing', submitted_at = null where id = p_work and student_id = auth.uid() and status = 'submitted' and trashed_at is null;
+  else update public.folio_works set status = 'submitted', submitted_at = now() where id = p_work and student_id = auth.uid() and status in ('todo','doing','returned') and trashed_at is null; end if;
   if not found then raise exception '這份作品現在不能這樣做'; end if;
 end $$;
 
@@ -319,10 +296,17 @@ begin
   update public.folio_works set feedback = coalesce(p_feedback, ''), status = coalesce(p_status, status) where id = p_work;
 end $$;
 
+-- 學生丟進垃圾桶／從垃圾桶復原（作品本身保留，不會刪除）
+create or replace function public.folio_set_trashed(p_work uuid, p_on boolean) returns void language plpgsql security definer set search_path = '' as $$
+begin
+  update public.folio_works set trashed_at = case when p_on then now() else null end where id = p_work and student_id = auth.uid();
+  if not found then raise exception '找不到這份作品'; end if;
+end $$;
+
 do $$ declare f record; begin
   for f in select p.oid::regprocedure as sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname like 'folio\_%' loop
     execute format('revoke execute on function %s from public, anon, authenticated', f.sig);
-    if f.proname not in ('folio__issue', 'folio__new_user', 'folio_set_code', 'folio_create_teacher') then execute format('grant execute on function %s to authenticated', f.sig); end if;
+    if f.proname not in ('folio__issue', 'folio__new_user', 'folio_create_teacher') then execute format('grant execute on function %s to authenticated', f.sig); end if;
   end loop;
 end $$;
 
