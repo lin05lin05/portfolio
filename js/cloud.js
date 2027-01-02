@@ -1,7 +1,8 @@
 /* 雲端版資料層：config.js 有填 Supabase 時，覆蓋 Store 的同名函式。 */
 if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
   const URL_ = CONFIG.SUPABASE_URL.trim().replace(/\/(rest|auth|storage)\/v1.*$/, '').replace(/\/+$/, '');
-  const BUCKET = 'folio-photos', full = new Map(), small = new Map();       // 照片：開啟作品時的原圖、列表用縮圖
+  const BUCKET = 'folio-photos', full = new Map(), small = new Map();
+  const DEFAULT_LOOK = () => ({ theme: 'cream', font: 'round', frame: 'none', acc: null });
   let sb, uidMe;
   const ok = r => { if (r.error) throw r.error; return r.data; };
   const rpc = async (f, a) => ok(await sb.rpc('folio_' + f, a));
@@ -14,6 +15,7 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
   const srcs = pages => pages.flatMap(p => p.blocks).filter(b => b.type === 'image' && b.src && b.src.includes('/')).map(b => b.src);
   const sm = p => p.replace(/\.jpg$/, '_s.jpg');
   const key = (k, id) => `folio-draft-${uidMe}-${k}-${id}`;
+  const nowIso = () => new Date().toISOString();
 
   Object.assign(Store, {
     cloud: true, at: 0,
@@ -42,36 +44,34 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
       const old = (a, b) => a.created_at < b.created_at ? -1 : 1, cls = new Map(assignments.map(a => [a.id, a.class_id]));
       this.db = {
         users: users.map(u => ({ id: u.id, name: u.name, username: u.username, role: u.role, mine: u.created_by === uidMe })),
-        classes: classes.sort(old).map(c => ({ id: c.id, name: c.name, code: c.code, teacherId: c.teacher_id, members: members.filter(m => m.class_id === c.id).map(m => m.student_id) })),
+        classes: classes.sort(old).map(c => ({ id: c.id, name: c.name, teacherId: c.teacher_id, members: members.filter(m => m.class_id === c.id).map(m => m.student_id) })),
         templates: templates.map(t => ({ id: t.id, teacherId: t.teacher_id, title: t.title, look: t.look, pages: t.pages.map(fixTpl), updatedAt: t.updated_at })),
         assignments: assignments.sort(old).map(a => ({ id: a.id, classId: a.class_id, title: a.title, due: a.due })),
-        works: works.map(w => ({ id: w.id, studentId: w.student_id, classId: cls.get(w.assignment_id) || null, assignmentId: w.assignment_id, title: w.title, status: w.status, feedback: w.feedback, look: w.look, pages: by.get(w.id) || [], updatedAt: w.updated_at })).filter(w => w.pages.length),
+        works: works.map(w => ({ id: w.id, studentId: w.student_id, classId: cls.get(w.assignment_id) || null, assignmentId: w.assignment_id, title: w.title, status: w.status, feedback: w.feedback, look: w.look, trashed: !!w.trashed_at, pages: (by.get(w.id) || []).length ? by.get(w.id) : [blankPage('第一頁')], updatedAt: w.updated_at })),
         assets: {},
       };
       this.at = Date.now(); small.clear();
-      const need = [...new Set([...this.db.works, ...this.db.templates].flatMap(d => srcs(d.pages.slice(0, 1))))];   // 列表只要第一頁的縮圖
+      const need = [...new Set([...this.db.works, ...this.db.templates].flatMap(d => srcs(d.pages.slice(0, 1))))];
       for (let i = 0; i < need.length; i += 200) { const part = need.slice(i, i + 200), { data } = await sb.storage.from(BUCKET).createSignedUrls(part.map(sm), 7200); (data || []).forEach((d, j) => d.signedUrl && small.set(part[j], d.signedUrl)); }
     },
 
     async createClass(_, name) { const c = ok(await T('classes').insert({ name }).select().single()); await this.refresh(); return c; },
-    async joinClass(_, code) { const id = await rpc('join_class', { p_code: code }); await this.refresh(); return { cls: this.db.classes.find(c => c.id === id) }; },
     async removeMember(c, s) { ok(await T('class_members').delete().eq('class_id', c).eq('student_id', s)); await this.refresh(); },
     async createStudents(p_class, p_prefix, p_names, p_password) { const r = await rpc('create_students', { p_class, p_prefix, p_names, p_password, p_domain: CONFIG.LOGIN_DOMAIN }); await this.refresh(); return r; },
     async resetPassword(p_student, p_password) { await rpc('reset_password', { p_student, p_password }); },
 
     async _tpl(title, look, pages) { const t = ok(await T('templates').insert({ title, look, pages }).select().single()), d = { id: t.id, teacherId: uidMe, title, look, pages, updatedAt: t.updated_at }; this.db.templates.push(d); return d; },
-    async createTemplate() { return this._tpl('新的模板', { theme: 'cream', font: 'plain', frame: 'none', acc: null }, [blankPage('第一頁')]); },
+    async createTemplate() { return this._tpl('新的模板', DEFAULT_LOOK(), [blankPage('第一頁')]); },
     async copyTemplate(id) { const t = this.db.templates.find(t => t.id === id); return this._tpl(t.title + '（副本）', clone(t.look), freshPages(t.pages)); },
     async deleteTemplate(id) { ok(await T('templates').delete().eq('id', id)); this.db.templates = this.db.templates.filter(t => t.id !== id); },
     async dispatch(p_template, p_class, p_title, due) { const id = await rpc('dispatch_template', { p_template, p_class, p_title, p_due: due || null }); await this.refresh(); return { id }; },
 
-    async createWork() {
-      const look = { theme: 'cream', font: 'plain', frame: 'none', acc: null }, w = ok(await T('works').insert({ title: '我的新作品', look }).select().single()), p = blankPage('首頁');
-      ok(await T('pages').insert({ id: p.id, work_id: w.id, sort: 0, title: p.title, blocks: p.blocks, stickers: p.stickers }));
-      const d = { id: w.id, studentId: uidMe, classId: null, assignmentId: null, title: w.title, status: w.status, feedback: '', look, pages: [{ ...p, version: 1, sort: 0 }], updatedAt: w.updated_at };
-      this.db.works.push(d); return d;
+    /* 學生丟進垃圾桶（on=true）或復原（on=false）。作品不會被刪除。 */
+    async trashWork(id, on) {
+      await rpc('set_trashed', { p_work: id, p_on: on });
+      const w = this.db.works.find(w => w.id === id); if (w) w.trashed = on; return w;
     },
-    async deleteWork(id) { ok(await T('works').delete().eq('id', id)); this.db.works = this.db.works.filter(w => w.id !== id); },
+
     async setStatus(id, status, feedback) {
       const w = this.db.works.find(w => w.id === id);
       if (w.studentId === uidMe) await rpc('submit_work', { p_work: id, p_undo: status === 'doing' });
@@ -84,7 +84,7 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
       const doc = clone(src), b = this.db[kind].find(d => d.id === doc.id); if (!b) return 'locked';
       try {
         if (kind === 'templates') {
-          if (canon([b.title, b.look, b.pages]) !== canon([doc.title, doc.look, doc.pages])) ok(await T('templates').update({ title: doc.title, look: doc.look, pages: doc.pages, updated_at: now() }).eq('id', doc.id));
+          if (canon([b.title, b.look, b.pages]) !== canon([doc.title, doc.look, doc.pages])) ok(await T('templates').update({ title: doc.title, look: doc.look, pages: doc.pages, updated_at: nowIso() }).eq('id', doc.id));
           Object.assign(b, { title: doc.title, look: doc.look, pages: doc.pages }); return true;
         }
         if (b.title !== doc.title || canon(b.look) !== canon(doc.look)) {
@@ -95,7 +95,7 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
           const p = doc.pages[i]; let q = b.pages.find(q => q.id === p.id);
           if (!q) {
             const r = await T('pages').insert({ id: p.id, work_id: doc.id, sort: i, title: p.title, blocks: p.blocks, stickers: p.stickers });
-            if (r.error && r.error.code !== '23505') throw r.error;                       // 23505：上次其實有存到，只是沒收到回覆
+            if (r.error && r.error.code !== '23505') throw r.error;
             b.pages.push({ ...clone(p), version: 1, sort: i }); continue;
           }
           if (body(q) !== body(p)) {
@@ -119,7 +119,7 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
       let x; try { x = JSON.parse(localStorage.getItem(key(kind, d.id))); } catch { return false; } if (!x) return false;
       if (canon([x.title, x.look, x.pages.map(body)]) === canon([d.title, d.look, d.pages.map(body)])) { this.dropDraft(kind, d.id); return false; }
       const extra = [], pages = x.pages.map(p => { const s = d.pages.find(q => q.id === p.id); if (!s || s.version === x.ver[p.id] || body(s) === body(p)) return p; const m = freshPages([p])[0]; m.title += '（這台裝置的版本）'; extra.push(m); return s; });
-      const known = d.pages.filter(s => !(s.id in x.ver) && kind === 'works' && !pages.some(p => p.id === s.id));      // 別台裝置新增的頁面要留著
+      const known = d.pages.filter(s => !(s.id in x.ver) && kind === 'works' && !pages.some(p => p.id === s.id));
       Object.assign(d, { title: x.title, look: x.look, pages: [...pages, ...known, ...extra] }); return true;
     },
 
@@ -129,7 +129,7 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
       ok(await st.upload(path, blob, o)); ok(await st.upload(sm(path), tiny, o)); ok(await T('assets').insert({ path, bytes: blob.size + tiny.size }));
       full.set(path, URL.createObjectURL(blob)); small.set(path, URL.createObjectURL(tiny)); return path;
     },
-    async openDoc(doc) {                              // 下載成本機網址：輸出圖片時才不會被瀏覽器擋下
+    async openDoc(doc) {
       const miss = [...new Set(srcs(doc.pages))].filter(p => !full.has(p)); if (!miss.length) return;
       const r = await Promise.all(miss.map(async p => { const { data } = await sb.storage.from(BUCKET).download(p); if (data) full.set(p, URL.createObjectURL(data)); return !!data; }));
       if (r.includes(false)) toast('有照片沒有載入成功，請重新打開這份作品');
