@@ -22,8 +22,9 @@ function teacher() {
   } else if (!c) {
     body = `<div class="empty"><h1>先建立第一個班級</h1><p>建立班級後，到「學生」頁籤一次建立整班的帳號，再派發模板即可。</p><button class="btn" data-act="c-new">${ic('plus')}新增班級</button></div>`;
   } else if (UI.tab === 'stu') {
-    body = `<div class="bar"><h1><select id="cls" aria-label="選擇班級">${cs.map(x => `<option value="${x.id}" ${x === c ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></h1><button class="btn" data-act="s-new">${ic('plus')}建立學生帳號</button></div>
-      ${c.members.length ? `<ul class="list">${c.members.map(user).sort((a, b) => a.username.localeCompare(b.username)).map(u => `<li><b>${esc(u.name)}</b><span>${esc(u.username)}</span><span class="row">${u.mine ? `<button class="btn soft" data-act="s-pw" data-id="${u.id}">重設密碼</button>` : ''}<button class="btn soft" data-act="s-out" data-id="${u.id}">移出班級</button></span></li>`).join('')}</ul>` : '<div class="empty"><p>這個班還沒有學生。點右上角「建立學生帳號」，一次建立整班的帳號。</p></div>'}`;
+    body = `<div class="bar"><h1><select id="cls" aria-label="選擇班級">${cs.map(x => `<option value="${x.id}" ${x === c ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></h1><span class="row">${c.members.some(id => user(id).mine) ? '<button class="btn soft" data-act="s-all">全班重設密碼</button>' : ''}<button class="btn" data-act="s-new">${ic('plus')}建立學生帳號</button></span></div>
+      <p class="tip">學生密碼只會在建立或重設時顯示一次。忘記了就按「重設密碼」，會產生新密碼，方便複製給學生。</p>
+      ${c.members.length ? `<ul class="list">${c.members.map(user).sort((a, b) => a.username.localeCompare(b.username)).map(u => `<li><b>${esc(u.name)}</b><span>${esc(u.username)}</span><span class="row"><button class="btn soft" data-act="s-copy1" data-id="${u.id}">${ic('copy')}複製</button>${u.mine ? `<button class="btn soft" data-act="s-pw" data-id="${u.id}">重設密碼</button>` : ''}<button class="btn soft" data-act="s-out" data-id="${u.id}">移出班級</button></span></li>`).join('')}</ul>` : '<div class="empty"><p>這個班還沒有學生。點右上角「建立學生帳號」，一次建立整班的帳號。</p></div>'}`;
   } else {
     const as = D.assignments.filter(a => a.classId === c.id), a = as.find(a => a.id === UI.asg) || as.at(-1), ws = a ? c.members.map(s => D.works.find(w => w.assignmentId === a.id && w.studentId === s)).filter(Boolean) : [];
     const n = ws.filter(w => ['submitted', 'done'].includes(w.status)).length;
@@ -94,7 +95,9 @@ const ACT = {
   logout: () => Store.logout(), reload: async () => { await Store.refresh(); home(); toast('已更新'); },
   's-new': () => { const c = curClass(); dialog(`在「${c.name}」建立學生帳號`, `<label>學生姓名（每行一位）<textarea name="names" rows="6" required placeholder="王小明\n李小華"></textarea></label><label>帳號開頭<input name="prefix" required pattern="[A-Za-z0-9._\\-]{2,20}" autocapitalize="none" autocomplete="off" placeholder="例如 c503，會變成 c50301、c50302"></label><label>共用密碼（至少 6 個字）<input name="pw" required minlength="6" autocomplete="off"></label>`, '建立', async d => { const r = await Store.createStudents(c.id, d.prefix.trim(), d.names.split('\n').map(s => s.trim()).filter(Boolean), d.pw); home(); creds(r, d.pw); }); },
   's-copy': () => copy(document.getElementById('credt').value, '清單已複製'),
-  's-pw': e => dialog(`重設「${user(e.dataset.id).name}」的密碼`, '<label>新密碼（至少 6 個字）<input name="pw" required minlength="6" autocomplete="off"></label>', '重設', async d => { await Store.resetPassword(e.dataset.id, d.pw); toast('密碼已重設'); }),
+  's-pw': async e => { const u = user(e.dataset.id), pw = newPw(); await Store.resetPassword(u.id, pw); creds([u], pw); },
+  's-all': () => { const c = curClass(), ids = c.members.map(user).filter(u => u.mine); dialog('全班重設密碼？', `<p>會替班上 ${ids.length} 位學生產生新密碼，舊密碼立刻失效。</p>`, '重設', async () => { const pw = newPw(); for (const u of ids) await Store.resetPassword(u.id, pw); creds(ids, pw); }); },
+  's-copy1': e => { const u = user(e.dataset.id); copy(`${u.name}　帳號：${u.username}`, '已複製'); },
   's-out': e => { const c = curClass(); dialog('移出班級？', `<p>「${esc(user(e.dataset.id).name)}」之後不會再收到這個班的作業。帳號和作品不會刪除。</p>`, '移出', () => go(Store.removeMember(c.id, e.dataset.id))); },
   shut, 'ex-shut': () => shut(),
   nav: e => { UI.tab = e.dataset.v; home(); },
@@ -116,6 +119,8 @@ const ACT = {
   reset: () => dialog('還原示範資料？', '<p>你在這裡做的修改會全部清掉。</p>', '還原', async () => { await Store.reset(); UI.cls = UI.asg = null; home(); }),
 };
 const curClass = () => Store.db.classes.find(c => c.id === UI.cls) || Store.db.classes.find(c => c.teacherId === UI.me);
+/* 產生易讀的隨機密碼（去掉容易混淆的 0 O 1 l I） */
+const newPw = () => { const s = 'abcdefghjkmnpqrstuvwxyz23456789'; return Array.from({ length: 8 }, () => s[Math.floor(Math.random() * s.length)]).join(''); };
 const mark = async (s, m) => { await Store.setStatus(PV.doc.id, s, layer.querySelector('#fbk').value.trim()); shut(); home(); toast(m); };
 const run = async f => { try { await f(); } catch (x) { toast(errMsg(x)); } };
 
