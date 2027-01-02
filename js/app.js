@@ -4,7 +4,10 @@ const app = document.getElementById('app'), layer = document.getElementById('lay
 const UI = { me: 'teacher', tab: 'class', cls: null, asg: null, view: 'works' };
 const STATUS = { todo: '還沒開始', doing: '製作中', submitted: '已繳交', returned: '修改中', done: '已完成' };
 const me = () => Store.db.users.find(u => u.id === UI.me), user = id => Store.db.users.find(u => u.id === id) || { name: '（已離開）', username: '' };
-const VERSION = '1.1';
+const VERSION = '1.2';
+/* 網站介面字體改成圓潤粉圓（學生作品裡自己選的字體不受影響） */
+document.head.insertAdjacentHTML('beforeend', '<style>body *{font-family:"Huninn","Noto Sans TC",sans-serif!important}</style>');
+const siteUrl = () => location.href.split('#')[0];
 const chip = s => `<span class="chip c-${s}">${STATUS[s]}</span>`;
 const day = d => { if (!d) return '不限時間'; const [, m, x] = d.split('-'); return `${+m} 月 ${+x} 日前`; };
 let tt; const toast = m => { const t = document.getElementById('toast'); t.textContent = m; t.className = 'on'; clearTimeout(tt); tt = setTimeout(() => t.className = '', 3200); };
@@ -90,14 +93,14 @@ async function drawExport() {
 
 const copy = async (t, m) => { try { await navigator.clipboard.writeText(t); toast(m); } catch { toast('請手動抄下：' + t); } };
 const go = async p => { await p; home(); };
-const creds = (rows, pw) => { const t = rows.map(r => `${r.name}　帳號：${r.username}　密碼：${pw}`).join('\n'); show(`<div class="veil"><div class="dlg" role="dialog" aria-modal="true" aria-label="帳號清單"><h2>已建立 ${rows.length} 個帳號</h2><p>關閉後就不會再顯示密碼，請先複製保存。</p><textarea id="credt" rows="8" readonly>${esc(t)}</textarea><div class="row end"><button class="btn soft" data-act="shut">關閉</button><button class="btn" data-act="s-copy">${ic('copy')}複製清單</button></div></div></div>`); };
+const creds = (rows, pw) => { const t = [`網站：${siteUrl()}`, '', ...rows.map(r => `${r.name}　帳號：${r.username}　密碼：${pw}`)].join('\n'); show(`<div class="veil"><div class="dlg" role="dialog" aria-modal="true" aria-label="帳號清單"><h2>帳號與密碼（${rows.length} 位）</h2><p>關閉後就不會再顯示密碼，請先複製保存。</p><textarea id="credt" rows="8" readonly>${esc(t)}</textarea><div class="row end"><button class="btn soft" data-act="shut">關閉</button><button class="btn" data-act="s-copy">${ic('copy')}複製清單</button></div></div></div>`); };
 const ACT = {
   logout: () => Store.logout(), reload: async () => { await Store.refresh(); home(); toast('已更新'); },
   's-new': () => { const c = curClass(); dialog(`在「${c.name}」建立學生帳號`, `<label>學生姓名（每行一位）<textarea name="names" rows="6" required placeholder="王小明\n李小華"></textarea></label><label>帳號開頭<input name="prefix" required pattern="[A-Za-z0-9._\\-]{2,20}" autocapitalize="none" autocomplete="off" placeholder="例如 c503，會變成 c50301、c50302"></label><label>共用密碼（至少 6 個字）<input name="pw" required minlength="6" autocomplete="off"></label>`, '建立', async d => { const r = await Store.createStudents(c.id, d.prefix.trim(), d.names.split('\n').map(s => s.trim()).filter(Boolean), d.pw); home(); creds(r, d.pw); }); },
   's-copy': () => copy(document.getElementById('credt').value, '清單已複製'),
   's-pw': async e => { const u = user(e.dataset.id), pw = newPw(); await Store.resetPassword(u.id, pw); creds([u], pw); },
   's-all': () => { const c = curClass(), ids = c.members.map(user).filter(u => u.mine); dialog('全班重設密碼？', `<p>會替班上 ${ids.length} 位學生產生新密碼，舊密碼立刻失效。</p>`, '重設', async () => { const pw = newPw(); for (const u of ids) await Store.resetPassword(u.id, pw); creds(ids, pw); }); },
-  's-copy1': e => { const u = user(e.dataset.id); copy(`${u.name}　帳號：${u.username}`, '已複製'); },
+  's-copy1': e => { const u = user(e.dataset.id); copy(`${u.name}　帳號：${u.username}\n網站：${siteUrl()}`, '已複製'); },
   's-out': e => { const c = curClass(); dialog('移出班級？', `<p>「${esc(user(e.dataset.id).name)}」之後不會再收到這個班的作業。帳號和作品不會刪除。</p>`, '移出', () => go(Store.removeMember(c.id, e.dataset.id))); },
   shut, 'ex-shut': () => shut(),
   nav: e => { UI.tab = e.dataset.v; home(); },
