@@ -6,7 +6,7 @@ const STATUS = { todo: '還沒開始', doing: '製作中', submitted: '已繳交
 const me = () => Store.db.users.find(u => u.id === UI.me), user = id => Store.db.users.find(u => u.id === id) || { name: '（已離開）', username: '' };
 const VERSION = '1.2';
 /* 網站介面字體改成圓潤粉圓（學生作品裡自己選的字體不受影響） */
-document.head.insertAdjacentHTML('beforeend', '<style>body *{font-family:"Huninn","Noto Sans TC",sans-serif!important}</style>');
+document.head.insertAdjacentHTML('beforeend', '<style>body *{font-family:"Huninn","Noto Sans TC",sans-serif}</style>');
 const siteUrl = () => location.href.split('#')[0];
 const chip = s => `<span class="chip c-${s}">${STATUS[s]}</span>`;
 const day = d => { if (!d) return '不限時間'; const [, m, x] = d.split('-'); return `${+m} 月 ${+x} 日前`; };
