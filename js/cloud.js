@@ -39,11 +39,11 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
     async logout() { await sb.auth.signOut({ scope: 'local' }); location.reload(); },
 
     async refresh() {
-      const [users, classes, members, templates, assignments, works, pages] = await Promise.all([all('profiles'), all('classes'), all('class_members', 'student_id'), all('templates'), all('assignments'), all('works'), all('pages')]);
+      const [users, classes, members, templates, assignments, works, pages, pwRows] = await Promise.all([all('profiles'), all('classes'), all('class_members', 'student_id'), all('templates'), all('assignments'), all('works'), all('pages'), all('student_passwords', 'student_id')]);
       const by = new Map(); pages.sort((a, b) => a.sort - b.sort).forEach(p => by.set(p.work_id, [...(by.get(p.work_id) || []), toPage(p)]));
       const old = (a, b) => a.created_at < b.created_at ? -1 : 1, cls = new Map(assignments.map(a => [a.id, a.class_id]));
       this.db = {
-        users: users.map(u => ({ id: u.id, name: u.name, username: u.username, role: u.role, mine: u.created_by === uidMe })),
+        users: users.map(u => ({ id: u.id, name: u.name, username: u.username, role: u.role, mine: u.created_by === uidMe, pw: pwRows.find(r => r.student_id === u.id)?.password })),
         classes: classes.sort(old).map(c => ({ id: c.id, name: c.name, teacherId: c.teacher_id, members: members.filter(m => m.class_id === c.id).map(m => m.student_id) })),
         templates: templates.map(t => ({ id: t.id, teacherId: t.teacher_id, title: t.title, look: t.look, pages: t.pages.map(fixTpl), updatedAt: t.updated_at })),
         assignments: assignments.sort(old).map(a => ({ id: a.id, classId: a.class_id, title: a.title, due: a.due })),
@@ -57,8 +57,17 @@ if (CONFIG.SUPABASE_URL.trim() && CONFIG.SUPABASE_KEY.trim()) {
 
     async createClass(_, name) { const c = ok(await T('classes').insert({ name }).select().single()); await this.refresh(); return c; },
     async removeMember(c, s) { ok(await T('class_members').delete().eq('class_id', c).eq('student_id', s)); await this.refresh(); },
-    async createStudents(p_class, p_prefix, p_names, p_password) { const r = await rpc('create_students', { p_class, p_prefix, p_names, p_password, p_domain: CONFIG.LOGIN_DOMAIN }); await this.refresh(); return r; },
-    async resetPassword(p_student, p_password) { await rpc('reset_password', { p_student, p_password }); },
+    async createStudents(p_class, p_prefix, p_names, p_password) {
+      const r = await rpc('create_students', { p_class, p_prefix, p_names, p_password, p_domain: CONFIG.LOGIN_DOMAIN });
+      for (const x of r) await rpc('set_student_password', { p_username: x.username, p_password });
+      await this.refresh(); return r;
+    },
+    async resetPassword(p_student, p_password) {
+      const u = this.db.users.find(u => u.id === p_student);
+      await rpc('reset_password', { p_student, p_password });
+      if (u) await rpc('set_student_password', { p_username: u.username, p_password });
+      if (u) u.pw = p_password;
+    },
 
     async _tpl(title, look, pages) { const t = ok(await T('templates').insert({ title, look, pages }).select().single()), d = { id: t.id, teacherId: uidMe, title, look, pages, updatedAt: t.updated_at }; this.db.templates.push(d); return d; },
     async createTemplate() { return this._tpl('新的模板', DEFAULT_LOOK(), [blankPage('第一頁')]); },
